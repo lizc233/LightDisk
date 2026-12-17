@@ -76,13 +76,27 @@
           </button>
         </div>
 
-        <el-input
-          v-model="searchQuery"
-          placeholder="搜索当前列表..."
-          class="search-input"
-          :prefix-icon="Search"
-          clearable
-        />
+        <div class="search-tools">
+          <el-segmented
+            v-model="searchScope"
+            :options="searchScopeOptions"
+            size="small"
+            @change="handleSearchScopeChange"
+          />
+          <el-input
+            v-model="searchQuery"
+            placeholder="搜索文件名或 TXT、Word 正文"
+            class="search-input"
+            :prefix-icon="Search"
+            clearable
+            @keyup.enter="submitSearch"
+            @clear="submitSearch"
+          >
+            <template #append>
+              <el-button :icon="Search" title="搜索" @click="submitSearch" />
+            </template>
+          </el-input>
+        </div>
 
         <el-select
           v-if="tags.length"
@@ -220,7 +234,14 @@
                 <el-icon v-else class="file-icon" :size="24" :color="getIconColor(row)">
                   <component :is="getIconComponent(row)" />
                 </el-icon>
-                <span class="file-name">{{ row.name }}</span>
+                <div class="file-title-block">
+                  <div class="file-title-line">
+                    <span class="file-name">{{ row.name }}</span>
+                    <span v-if="row.matchType === 'content'" class="match-badge">正文命中</span>
+                    <span v-else-if="row.matchType === 'both'" class="match-badge">名称及正文</span>
+                  </div>
+                  <div v-if="row.contentSnippet" class="content-snippet">{{ row.contentSnippet }}</div>
+                </div>
                 <span
                   v-for="t in (row.tags || [])"
                   :key="t.id"
@@ -693,6 +714,12 @@ const playerStore = usePlayerStore()
 const transferStore = useTransferStore()
 
 const searchQuery = ref('')
+const searchScope = ref('all')
+const searchScopeOptions = [
+  { label: '全部', value: 'all' },
+  { label: '文件名', value: 'name' },
+  { label: '正文', value: 'content' }
+]
 const tableData = ref([])
 const allFolders = ref([])
 const currentFolderId = ref(0)
@@ -1235,11 +1262,7 @@ const breadcrumbs = computed(() => {
 })
 
 const displayTableData = computed(() => {
-  const keyword = searchQuery.value.trim().toLowerCase()
-  if (!keyword) {
-    return tableData.value
-  }
-  return tableData.value.filter(item => item.name.toLowerCase().includes(keyword))
+  return tableData.value
 })
 
 /** 大小列排序：按原始字节数比较（文件夹无 size，视为 0） */
@@ -1357,8 +1380,22 @@ const toRow = (item) => ({
   date: formatTime(item.updateTime),
   isFavorite: item.isFavorite === 1,
   tags: item.tags || [],
+  matchType: item.matchType,
+  contentSnippet: item.contentSnippet,
+  indexStatus: item.indexStatus,
   isFolder: item.type === 'folder'
 })
+
+const submitSearch = async () => {
+  currentPage.value = 1
+  await loadFileList()
+}
+
+const handleSearchScopeChange = async () => {
+  if (searchQuery.value.trim()) {
+    await submitSearch()
+  }
+}
 
 /**
  * 「当前视图」共用的筛选条件（文件夹 / 分类 / 最近 / 收藏 / 标签）。
@@ -1387,11 +1424,13 @@ const currentSortParams = () => (useNameSort.value
 
 const loadFileList = async () => {
   try {
+    const keyword = searchQuery.value.trim()
     const res = await request.post('/file/list', {
       ...currentScopeParams(),
       pageNum: currentPage.value,
       pageSize: pageSize.value,
-      ...currentSortParams()
+      ...currentSortParams(),
+      ...(keyword ? { keyword, searchScope: searchScope.value } : {})
     })
 
     total.value = res.data.total
@@ -2152,6 +2191,7 @@ watch(() => route.query.folderId, async () => {
 onMounted(async () => {
   syncCurrentFolderFromRoute()
   await loadFolderCatalog()
+  request.post('/file/content-index/backfill', null, { silent: true }).catch(() => {})
   loadTags()
   loadSidebarOrder()
 })
@@ -2360,8 +2400,17 @@ onMounted(async () => {
   font-weight: 600;
 }
 
+.search-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 760px;
+}
+
 .search-input {
-  max-width: 560px;
+  flex: 1;
+  min-width: 260px;
 }
 
 :deep(.search-input .el-input__wrapper) {
@@ -2373,6 +2422,49 @@ onMounted(async () => {
 
 :deep(.search-input .el-input__wrapper:hover) {
   border-color: #0061fe;
+}
+
+.file-title-block {
+  min-width: 0;
+  flex: 1;
+}
+
+.file-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.match-badge {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #e8f3ff;
+  color: #1769aa;
+  font-size: 11px;
+}
+
+.content-snippet {
+  max-width: 620px;
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 1200px) {
+  .search-tools {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .search-input {
+    min-width: 0;
+  }
 }
 
 .action-grid {

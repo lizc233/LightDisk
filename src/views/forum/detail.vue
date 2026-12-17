@@ -31,13 +31,18 @@
           </div>
         </header>
 
-        <div v-if="post.quoteTitle" class="quote-block">
+        <component
+          :is="post.quoteTitle ? 'router-link' : 'div'"
+          v-if="post.quotePostId"
+          :to="post.quoteTitle ? { name: 'ForumDetail', params: { id: post.quotePostId } } : undefined"
+          class="quote-block"
+        >
           <span class="quote-mark"><el-icon><Link /></el-icon></span>
           <div>
-            <small>转发自社区帖子</small>
-            <strong>{{ post.quoteTitle }}</strong>
+            <small>{{ post.postType === 3 ? '补充资料 · 查看原帖' : '转发自社区帖子' }}</small>
+            <strong>{{ post.quoteTitle || '原帖已不可用' }}</strong>
           </div>
-        </div>
+        </component>
 
         <div v-if="post.content" class="detail-content">{{ post.content }}</div>
         <div v-else class="content-empty">作者没有补充正文，请查看附件或评论区。</div>
@@ -48,22 +53,28 @@
               <span class="heading-icon"><el-icon><Paperclip /></el-icon></span>
               <div>
                 <h2>帖子附件</h2>
-                <p>共 {{ post.attachments.length }} 个，收藏本帖后会自动转存到网盘根目录</p>
+                <p>共 {{ post.attachments.length }} 个，收藏后保存到 社区收藏/{{ post.title }}</p>
               </div>
             </div>
             <span class="zero-copy-tag"><el-icon><Connection /></el-icon>零拷贝转存</span>
           </div>
 
           <div class="attachment-list">
-            <div v-for="att in post.attachments" :key="att.fileId" class="attachment-item">
-              <span class="file-ext">{{ fileExt(att.fileName) }}</span>
+            <div v-for="att in post.attachments" :key="att.attachmentId" class="attachment-item" :class="{ folder: isFolder(att) }">
+              <span class="file-ext" :class="{ folder: isFolder(att) }">
+                <el-icon v-if="isFolder(att)"><Folder /></el-icon>
+                <template v-else>{{ fileExt(att.fileName) }}</template>
+              </span>
               <div class="file-copy">
                 <strong>{{ att.fileName }}</strong>
-                <span>{{ formatBytes(att.fileSize) }}</span>
+                <span v-if="isFolder(att)">
+                  {{ att.childFileCount || 0 }} 个文件 · {{ att.childFolderCount || 0 }} 个子文件夹 · {{ formatBytes(att.fileSize) }}
+                </span>
+                <span v-else>{{ formatBytes(att.fileSize) }}</span>
               </div>
-              <el-button size="small" plain @click="download(att)">
+              <el-button size="small" plain :loading="downloadingId === att.attachmentId" @click="download(att)">
                 <el-icon><Download /></el-icon>
-                下载
+                {{ isFolder(att) ? '下载 ZIP' : '下载' }}
               </el-button>
             </div>
           </div>
@@ -92,6 +103,21 @@
           </el-button>
         </footer>
       </article>
+
+      <section v-if="post.postType !== 3" class="comment-card">
+        <div class="comment-heading">
+          <h2>资料补充 <span v-if="supplementTotal">{{ supplementTotal }}</span></h2>
+          <router-link class="supplement-link" :to="{ name: 'Forum', query: { supplementTo: post.id } }">补充资料</router-link>
+        </div>
+        <router-link v-for="item in supplements" :key="item.id" class="supplement-card" :to="{ name: 'ForumDetail', params: { id: item.id } }">
+          <strong>{{ item.title }}</strong>
+          <span>{{ item.userId === post.userId ? '楼主补充' : '同学补充' }} · {{ item.authorName }} · {{ item.attachmentCount }} 个附件</span>
+        </router-link>
+        <p v-if="!supplements.length && !supplementLoading && !supplementError" class="supplement-empty">还没有补充资料</p>
+        <el-button v-if="supplementError || supplements.length < supplementTotal" link type="primary" :loading="supplementLoading" @click="loadSupplements">
+          {{ supplementError ? '重新加载' : '查看更多' }}
+        </el-button>
+      </section>
 
       <section class="comment-card">
         <div class="comment-heading">
@@ -157,7 +183,7 @@ import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import request from '@/utils/request'
-import { addComment, createPost, deletePost, getComments, getPostDetail, toggleFavorite, toggleLike } from '@/api/forum'
+import { addComment, createPost, deletePost, getComments, getFeed, getPostDetail, toggleFavorite, toggleLike } from '@/api/forum'
 import { formatRelativeTime } from '@/utils/datetime'
 import { formatBytes } from '@/utils/format'
 
@@ -172,14 +198,22 @@ const commentText = ref('')
 const commentLoading = ref(false)
 const replyTo = ref(null)
 const favLoading = ref(false)
+const downloadingId = ref(null)
+const supplements = ref([])
+const supplementTotal = ref(0)
+const supplementLoading = ref(false)
+const supplementError = ref(false)
+let supplementPage = 1
 
 function typeLabel(postType) {
+  if (postType === 3) return '资料补充'
   if (postType === 1) return '求助'
   if (postType === 2) return '转发'
   return '资料分享'
 }
 
 function typeClass(postType) {
+  if (postType === 3) return 'type-quote'
   if (postType === 1) return 'type-help'
   if (postType === 2) return 'type-quote'
   return 'type-resource'
@@ -194,6 +228,10 @@ function fileExt(name) {
   const index = value.lastIndexOf('.')
   const extension = index >= 0 ? value.slice(index + 1) : 'FILE'
   return (extension.length > 4 ? extension.slice(0, 4) : extension).toUpperCase()
+}
+
+function isFolder(attachment) {
+  return Number(attachment?.itemType) === 2
 }
 
 async function loadDetail() {
@@ -211,6 +249,22 @@ async function loadComments() {
   comments.value = response.data?.records || []
 }
 
+async function loadSupplements() {
+  if (supplementLoading.value) return
+  supplementLoading.value = true
+  supplementError.value = false
+  try {
+    const { data } = await getFeed({ supplementToPostId: postId, pageNum: supplementPage, pageSize: 5 })
+    supplements.value.push(...(data?.records || []))
+    supplementTotal.value = Number(data?.total || 0)
+    supplementPage += 1
+  } catch {
+    supplementError.value = true
+  } finally {
+    supplementLoading.value = false
+  }
+}
+
 async function onLike() {
   const response = await toggleLike(postId)
   const liked = response.data === true
@@ -226,7 +280,9 @@ async function onFavorite() {
     post.value.favorited = favorited
     post.value.favoriteCount = Math.max(0, post.value.favoriteCount + (favorited ? 1 : -1))
     if (favorited) {
-      ElMessage.success(response.data ? '收藏成功，附件已转存到网盘根目录' : '收藏成功')
+      ElMessage.success(response.data
+        ? `收藏成功，资料已保存到 社区收藏/${post.value.title}`
+        : '收藏成功')
     } else {
       ElMessage.info('已取消收藏，已转存的文件仍保留在网盘中')
     }
@@ -295,18 +351,30 @@ async function submitComment() {
 }
 
 async function download(attachment) {
-  const blob = await request.get(`/file/download/${attachment.fileId}`, { responseType: 'blob' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = attachment.fileName
-  link.click()
-  URL.revokeObjectURL(url)
+  downloadingId.value = attachment.attachmentId
+  try {
+    const blob = await request.get(`/forum/attachment/${attachment.attachmentId}/download`, { responseType: 'blob' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = isFolder(attachment) ? `${attachment.fileName}.zip` : attachment.fileName
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  } finally {
+    downloadingId.value = null
+  }
 }
 
 onMounted(async () => {
-  await loadDetail()
-  await loadComments()
+  try {
+    await loadDetail()
+    if (!post.value) return
+    await Promise.all([loadComments(), post.value.postType !== 3 && loadSupplements()])
+  } catch {
+    // 请求层已经显示错误。
+  }
 })
 </script>
 
@@ -419,7 +487,14 @@ onMounted(async () => {
   border: 1px solid var(--border-color);
   border-radius: 12px;
   background: var(--surface-muted);
+  text-decoration: none;
 }
+
+.supplement-link { color: var(--forum-violet); font-size: 13px; font-weight: 600; }
+.supplement-card { display: grid; gap: 5px; margin-top: 12px; padding: 12px 14px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--surface-muted); text-decoration: none; }
+.supplement-card strong { color: var(--text-primary); overflow-wrap: anywhere; }
+.supplement-card span, .supplement-empty { color: var(--text-secondary); font-size: 12px; }
+.supplement-card:hover, a.quote-block:hover { border-color: var(--forum-violet); }
 
 .quote-mark,
 .heading-icon {
@@ -499,6 +574,8 @@ onMounted(async () => {
   font-weight: 750;
   text-align: center;
 }
+.file-ext.folder { display: flex; min-height: 31px; align-items: center; justify-content: center; background: rgba(245, 176, 65, 0.14); color: #c78316; font-size: 18px; }
+.attachment-item.folder { background: color-mix(in srgb, rgba(245, 176, 65, 0.08) 55%, var(--surface-muted)); }
 
 .file-copy { min-width: 0; }
 .file-copy strong, .file-copy span { display: block; }

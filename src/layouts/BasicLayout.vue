@@ -166,9 +166,9 @@
 
       <el-main class="page-main" :class="{ 'page-main--fixed': isFixedHeightPage }">
         <div class="content-card" :class="{ 'content-card--fixed': isFixedHeightPage }">
-          <router-view v-slot="{ Component }">
+          <router-view v-slot="{ Component, route: currentRoute }">
             <transition name="fade-transform" mode="out-in">
-              <component :is="Component" />
+              <component :is="Component" :key="currentRoute.name === 'ForumDetail' ? currentRoute.path : undefined" />
             </transition>
           </router-view>
         </div>

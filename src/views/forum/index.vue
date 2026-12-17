@@ -98,7 +98,7 @@
 
               <div v-if="post.quoteTitle" class="quote-line">
                 <el-icon><Link /></el-icon>
-                <span>转发自「{{ post.quoteTitle }}」</span>
+                <span>{{ post.postType === 3 ? '补充自' : '转发自' }}「{{ post.quoteTitle }}」</span>
               </div>
 
               <div class="post-footer">
@@ -189,10 +189,11 @@
       v-model="createVisible"
       class="create-dialog"
       width="min(720px, 92vw)"
-      :title="createMode === 'help' ? '发起求助' : '分享资料'"
+      :title="createTitle"
+      @close="closeComposer"
       destroy-on-close
     >
-      <div class="mode-switch" aria-label="发帖类型">
+      <div v-if="!supplementOrigin" class="mode-switch" aria-label="发帖类型">
         <button :class="{ active: createMode === 'resource' }" @click="changeCreateMode('resource')">
           <span class="mode-icon"><el-icon><Collection /></el-icon></span>
           <span>
@@ -211,7 +212,8 @@
 
       <div class="compose-tip">
         <el-icon><InfoFilled /></el-icon>
-        <span v-if="createMode === 'help'">写清课程、问题背景和已经尝试过的方法，更容易获得有效回答。</span>
+        <span v-if="supplementOrigin">为《{{ supplementOrigin.title }}》补充文件或文件夹。</span>
+        <span v-else-if="createMode === 'help'">写清课程、问题背景和已经尝试过的方法，更容易获得有效回答。</span>
         <span v-else>标题说明资料用途，正文补充适用课程、版本和使用方式。</span>
       </div>
 
@@ -225,7 +227,7 @@
           />
         </el-form-item>
 
-        <div class="form-grid">
+        <div v-if="!supplementOrigin" class="form-grid">
           <el-form-item label="分类">
             <el-select v-model="form.category" :disabled="createMode === 'help'" placeholder="选择分类">
               <el-option v-for="category in categories" :key="category" :label="category" :value="category" />
@@ -249,20 +251,23 @@
 
         <el-form-item label="网盘附件">
           <div class="attach-box">
-            <div v-if="form.fileIds.length" class="attach-chips">
-              <span v-for="fid in form.fileIds" :key="fid" class="attach-chip">
-                <span class="chip-ext">{{ extOf(fileNameOf(fid)) }}</span>
-                <span class="chip-name">{{ fileNameOf(fid) }}</span>
-                <button aria-label="移除附件" @click.prevent="removeFile(fid)"><el-icon><Close /></el-icon></button>
+            <div v-if="selectedAttachments.length" class="attach-chips">
+              <span v-for="item in selectedAttachments" :key="item.key" class="attach-chip">
+                <span class="chip-ext" :class="{ folder: item.type === 'folder' }">
+                  <el-icon v-if="item.type === 'folder'"><Folder /></el-icon>
+                  <template v-else>{{ extOf(item.name) }}</template>
+                </span>
+                <span class="chip-name">{{ item.name }}</span>
+                <button aria-label="移除附件" @click.prevent="removeAttachment(item)"><el-icon><Close /></el-icon></button>
               </span>
             </div>
             <button class="attach-picker-button" type="button" @click="openPicker">
               <el-icon><FolderOpened /></el-icon>
-              {{ form.fileIds.length ? '继续选择附件' : '从我的网盘选择' }}
+              {{ selectedAttachments.length ? '继续选择附件' : '从我的网盘选择' }}
             </button>
             <span class="attach-hint">
               <el-icon><Connection /></el-icon>
-              附件以引用方式挂载，收藏时自动转存，不重复复制物理文件
+              可选择文件或整个文件夹；文件夹会保留发布时的目录结构
             </span>
           </div>
         </el-form-item>
@@ -278,50 +283,86 @@
           <div class="footer-actions">
             <el-button @click="createVisible = false">稍后再发</el-button>
             <el-button type="primary" :loading="submitting" @click="submitPost">
-              {{ createMode === 'help' ? '发布求助' : '发布资料' }}
+              {{ supplementOrigin ? '发布补充' : (createMode === 'help' ? '发布求助' : '发布资料') }}
             </el-button>
           </div>
         </div>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="pickerVisible" class="picker-dialog" title="从我的网盘选择附件" width="min(620px, 92vw)">
+    <el-dialog
+      v-model="pickerVisible"
+      class="picker-dialog"
+      title="从我的网盘选择附件"
+      width="min(620px, 92vw)"
+      append-to-body
+      modal-class="picker-dialog-overlay"
+      :z-index="3100"
+    >
       <el-input
         v-model="fileKeyword"
         class="picker-search"
-        placeholder="输入文件名，搜索网盘中的所有文件"
+        placeholder="输入文件名，搜索网盘中的文件"
         clearable
         @keyup.enter="reloadPicker"
         @clear="reloadPicker"
       >
         <template #prefix><el-icon><Search /></el-icon></template>
       </el-input>
+      <div v-if="!fileKeyword.trim()" class="picker-breadcrumb">
+        <button
+          v-for="(crumb, index) in pickerBreadcrumbs"
+          :key="crumb.id"
+          :class="{ current: index === pickerBreadcrumbs.length - 1 }"
+          @click="goPickerBreadcrumb(index)"
+        >
+          <el-icon v-if="index === 0"><HomeFilled /></el-icon>
+          <span>{{ crumb.name }}</span>
+          <el-icon v-if="index < pickerBreadcrumbs.length - 1"><ArrowRight /></el-icon>
+        </button>
+      </div>
       <div class="picker-hint">
-        {{ fileKeyword.trim() ? `全盘搜索“${fileKeyword.trim()}”的结果` : '当前显示根目录文件，输入关键词可搜索所有文件夹' }}
+        {{ fileKeyword.trim() ? `全盘搜索“${fileKeyword.trim()}”的文件结果` : '勾选文件夹可分享完整目录，点击文件夹名称可继续浏览' }}
       </div>
       <div v-loading="fileLoading" class="picker-list">
-        <el-checkbox-group v-model="pickedIds" style="display: block; font-size: 12px !important; line-height: 1.4 !important">
-          <label
-            v-for="file in pickerFiles"
-            :key="file.id"
+        <div style="display: block; font-size: 12px !important; line-height: 1.4 !important">
+          <div
+            v-for="item in pickerItems"
+            :key="`${item.type}-${item.id}`"
             class="picker-item"
-            :class="{ picked: pickedIds.includes(file.id) }"
+            :class="{ picked: isPicked(item), folder: item.type === 'folder' }"
             style="font-size: 12px !important; line-height: 1.4 !important"
           >
-            <el-checkbox :value="file.id" />
-            <span class="picker-ext">{{ fileExtOf(file) }}</span>
-            <span class="picker-name" :title="fileNameOfItem(file)">{{ fileNameOfItem(file) }}</span>
-            <span class="picker-size">{{ formatBytes(file.size) }}</span>
-          </label>
-        </el-checkbox-group>
+            <el-checkbox :model-value="isPicked(item)" @change="togglePicked(item, $event)" />
+            <span class="picker-ext" :class="{ folder: item.type === 'folder' }">
+              <el-icon v-if="item.type === 'folder'"><Folder /></el-icon>
+              <template v-else>{{ fileExtOf(item) }}</template>
+            </span>
+            <button
+              class="picker-name"
+              :class="{ browsable: item.type === 'folder' && !fileKeyword.trim() }"
+              :title="fileNameOfItem(item)"
+              @click="item.type === 'folder' && !fileKeyword.trim() ? enterPickerFolder(item) : togglePicked(item, !isPicked(item))"
+            >
+              {{ fileNameOfItem(item) }}
+            </button>
+            <button
+              v-if="item.type === 'folder' && !fileKeyword.trim()"
+              class="picker-open"
+              title="打开文件夹"
+              @click="enterPickerFolder(item)"
+            ><el-icon><ArrowRight /></el-icon></button>
+            <span v-else class="picker-size">{{ formatBytes(item.size) }}</span>
+          </div>
+        </div>
         <el-empty
-          v-if="!fileLoading && pickerFiles.length === 0"
-          :description="fileKeyword.trim() ? '没有匹配的文件' : '网盘里还没有文件'"
+          v-if="!fileLoading && pickerItems.length === 0"
+          :description="fileKeyword.trim() ? '没有匹配的文件' : '当前文件夹为空'"
           :image-size="60"
         />
       </div>
       <template #footer>
-        <span class="picked-count">已选择 {{ pickedIds.length }} 个文件</span>
+        <span class="picked-count">已选择 {{ pickedFileIds.length }} 个文件、{{ pickedFolderIds.length }} 个文件夹</span>
         <el-button @click="pickerVisible = false">取消</el-button>
         <el-button type="primary" @click="confirmPick">确认选择</el-button>
       </template>
@@ -331,13 +372,14 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { createPost, getFeed, listMyFiles } from '@/api/forum'
+import { createPost, getFeed, getPostDetail, listMyFiles } from '@/api/forum'
 import { formatRelativeTime } from '@/utils/datetime'
 import { formatBytes } from '@/utils/format'
 
 const router = useRouter()
+const route = useRoute()
 
 const categories = ['课程资料', '考研', '竞赛', '其他']
 const categoryItems = [
@@ -368,6 +410,8 @@ const interactionTotal = computed(() => posts.value.reduce((sum, post) => (
 
 const createVisible = ref(false)
 const createMode = ref('resource')
+const supplementOrigin = ref(null)
+const createTitle = computed(() => supplementOrigin.value ? '补充资料' : (createMode.value === 'help' ? '发起求助' : '分享资料'))
 const submitting = ref(false)
 const draftSavedAt = ref('')
 const hasCurrentDraft = ref(false)
@@ -376,31 +420,40 @@ const form = reactive({
   category: '课程资料',
   courseCode: '',
   content: '',
-  fileIds: []
+  fileIds: [],
+  folderIds: []
 })
 
 const pickerVisible = ref(false)
 const fileLoading = ref(false)
 const myFiles = ref([])
-const pickedIds = ref([])
+const pickedFileIds = ref([])
+const pickedFolderIds = ref([])
 const fileKeyword = ref('')
-const pickedNames = ref({})
+const pickedItemsMeta = ref({})
+const pickerBreadcrumbs = ref([{ id: 0, name: '我的网盘' }])
 let draftTimer = null
 
-const pickerFiles = computed(() => myFiles.value.filter((file) => file.type === 'file'))
+const pickerItems = computed(() => myFiles.value)
 const fileMap = computed(() => {
   const map = {}
-  myFiles.value.forEach((file) => { map[file.id] = file })
+  myFiles.value.forEach((item) => { map[attachmentKey(item.type, item.id)] = item })
   return map
 })
+const selectedAttachments = computed(() => [
+  ...form.folderIds.map((id) => selectedItem('folder', id)),
+  ...form.fileIds.map((id) => selectedItem('file', id))
+])
 
 function typeLabel(postType) {
+  if (postType === 3) return '资料补充'
   if (postType === 1) return '求助'
   if (postType === 2) return '转发'
   return '资料'
 }
 
 function typeClass(postType) {
+  if (postType === 3) return 'type-quote'
   if (postType === 1) return 'type-help'
   if (postType === 2) return 'type-quote'
   return 'type-resource'
@@ -411,10 +464,19 @@ function authorInitial(name) {
   return value.slice(0, 1).toUpperCase()
 }
 
-function fileNameOf(id) {
-  if (pickedNames.value[id]) return pickedNames.value[id]
-  const file = fileMap.value[id]
-  return file ? fileNameOfItem(file) : `文件#${id}`
+function attachmentKey(type, id) {
+  return `${type === 'folder' ? 'folder' : 'file'}:${id}`
+}
+
+function selectedItem(type, id) {
+  const key = attachmentKey(type, id)
+  const meta = pickedItemsMeta.value[key] || fileMap.value[key]
+  return {
+    key,
+    id,
+    type,
+    name: meta ? fileNameOfItem(meta) : `${type === 'folder' ? '文件夹' : '文件'}#${id}`
+  }
 }
 
 function fileNameOfItem(file) {
@@ -486,6 +548,7 @@ function goDetail(id) {
 }
 
 function draftKey(mode = createMode.value) {
+  if (mode === 'supplement') return `lightdisk-forum-draft-supplement-${supplementOrigin.value.id}`
   return `lightdisk-forum-draft-${mode}`
 }
 
@@ -495,7 +558,8 @@ function resetForm(mode = createMode.value) {
   form.courseCode = ''
   form.content = ''
   form.fileIds = []
-  pickedNames.value = {}
+  form.folderIds = []
+  pickedItemsMeta.value = {}
   draftSavedAt.value = ''
 }
 
@@ -510,7 +574,14 @@ function restoreDraft(mode) {
     form.courseCode = draft.courseCode || ''
     form.content = draft.content || ''
     form.fileIds = Array.isArray(draft.fileIds) ? draft.fileIds : []
-    pickedNames.value = draft.pickedNames || {}
+    form.folderIds = Array.isArray(draft.folderIds) ? draft.folderIds : []
+    pickedItemsMeta.value = draft.pickedItemsMeta || {}
+    // 兼容旧草稿中的单文件名称映射。
+    if (!draft.pickedItemsMeta && draft.pickedNames) {
+      Object.entries(draft.pickedNames).forEach(([id, name]) => {
+        pickedItemsMeta.value[attachmentKey('file', id)] = { id: Number(id), type: 'file', name }
+      })
+    }
     draftSavedAt.value = '已恢复上次未发布的草稿'
     return true
   } catch (error) {
@@ -520,9 +591,9 @@ function restoreDraft(mode) {
   }
 }
 
-function saveDraft() {
-  if (!createVisible.value) return
-  const hasContent = form.title.trim() || form.content.trim() || form.fileIds.length
+function saveDraft(closing = false) {
+  if (!closing && !createVisible.value) return
+  const hasContent = form.title.trim() || form.content.trim() || form.fileIds.length || form.folderIds.length
   if (!hasContent) {
     localStorage.removeItem(draftKey())
     hasCurrentDraft.value = false
@@ -535,7 +606,8 @@ function saveDraft() {
     courseCode: form.courseCode,
     content: form.content,
     fileIds: form.fileIds,
-    pickedNames: pickedNames.value
+    folderIds: form.folderIds,
+    pickedItemsMeta: pickedItemsMeta.value
   }))
   hasCurrentDraft.value = true
   draftSavedAt.value = '草稿已自动保存'
@@ -545,6 +617,12 @@ function openCreate(mode = 'resource') {
   createMode.value = mode
   if (!restoreDraft(mode)) resetForm(mode)
   createVisible.value = true
+}
+
+function closeComposer() {
+  if (!supplementOrigin.value || submitting.value || route.name !== 'Forum') return
+  saveDraft(true)
+  router.replace({ name: 'ForumDetail', params: { id: supplementOrigin.value.id } })
 }
 
 function changeCreateMode(mode) {
@@ -561,13 +639,20 @@ function discardDraft() {
   ElMessage.success('草稿已清空')
 }
 
-function removeFile(id) {
-  form.fileIds = form.fileIds.filter((fileId) => fileId !== id)
+function removeAttachment(item) {
+  if (item.type === 'folder') {
+    form.folderIds = form.folderIds.filter((id) => id !== item.id)
+  } else {
+    form.fileIds = form.fileIds.filter((id) => id !== item.id)
+  }
 }
 
 async function openPicker() {
   pickerVisible.value = true
-  pickedIds.value = [...form.fileIds]
+  pickedFileIds.value = [...form.fileIds]
+  pickedFolderIds.value = [...form.folderIds]
+  pickerBreadcrumbs.value = [{ id: 0, name: '我的网盘' }]
+  fileKeyword.value = ''
   await loadPickerFiles()
 }
 
@@ -575,10 +660,12 @@ async function loadPickerFiles() {
   fileLoading.value = true
   try {
     const search = fileKeyword.value.trim()
-    const response = await listMyFiles(search ? { keyword: search } : { folderId: 0 })
-    myFiles.value = (response.data?.records || []).map((file) => ({
-      ...file,
-      name: fileNameOfItem(file)
+    const currentFolderId = pickerBreadcrumbs.value[pickerBreadcrumbs.value.length - 1].id
+    const response = await listMyFiles(search ? { keyword: search } : { folderId: currentFolderId })
+    myFiles.value = (response.data?.records || []).map((item) => ({
+      ...item,
+      type: item.type === 'folder' ? 'folder' : 'file',
+      name: fileNameOfItem(item)
     }))
   } finally {
     fileLoading.value = false
@@ -589,15 +676,79 @@ function reloadPicker() {
   loadPickerFiles()
 }
 
+function enterPickerFolder(folder) {
+  pickerBreadcrumbs.value.push({ id: folder.id, name: fileNameOfItem(folder) })
+  loadPickerFiles()
+}
+
+function goPickerBreadcrumb(index) {
+  if (index === pickerBreadcrumbs.value.length - 1) return
+  pickerBreadcrumbs.value = pickerBreadcrumbs.value.slice(0, index + 1)
+  loadPickerFiles()
+}
+
+function isPicked(item) {
+  return item.type === 'folder'
+    ? pickedFolderIds.value.includes(item.id)
+    : pickedFileIds.value.includes(item.id)
+}
+
+function togglePicked(item, checked) {
+  const list = item.type === 'folder' ? pickedFolderIds : pickedFileIds
+  if (!checked) {
+    list.value = list.value.filter((id) => id !== item.id)
+    return
+  }
+  const ancestorIds = pickerBreadcrumbs.value.slice(1).map((crumb) => crumb.id)
+  const selectedAncestor = ancestorIds.find((id) => pickedFolderIds.value.includes(id))
+  if (selectedAncestor) {
+    ElMessage.info('已选择上级文件夹，无需重复选择其中的内容')
+    return
+  }
+  if (!list.value.includes(item.id)) list.value.push(item.id)
+  const key = attachmentKey(item.type, item.id)
+  pickedItemsMeta.value[key] = {
+    id: item.id,
+    type: item.type,
+    name: fileNameOfItem(item),
+    ancestorIds
+  }
+  if (item.type === 'folder') {
+    pickedFileIds.value = pickedFileIds.value.filter((id) => {
+      const meta = pickedItemsMeta.value[attachmentKey('file', id)]
+      return !meta?.ancestorIds?.includes(item.id)
+    })
+    pickedFolderIds.value = pickedFolderIds.value.filter((id) => {
+      if (id === item.id) return true
+      const meta = pickedItemsMeta.value[attachmentKey('folder', id)]
+      return !meta?.ancestorIds?.includes(item.id)
+    })
+  }
+}
+
 function confirmPick() {
-  pickerFiles.value.forEach((file) => {
-    if (pickedIds.value.includes(file.id)) pickedNames.value[file.id] = fileNameOfItem(file)
+  const totalPicked = pickedFileIds.value.length + pickedFolderIds.value.length
+  if (totalPicked > 20) {
+    ElMessage.warning('每篇帖子最多选择 20 个顶层附件')
+    return
+  }
+  pickerItems.value.forEach((item) => {
+    if (isPicked(item)) {
+      const key = attachmentKey(item.type, item.id)
+      pickedItemsMeta.value[key] = pickedItemsMeta.value[key] || {
+        id: item.id,
+        type: item.type,
+        name: fileNameOfItem(item)
+      }
+    }
   })
-  form.fileIds = [...pickedIds.value]
+  form.fileIds = [...pickedFileIds.value]
+  form.folderIds = [...pickedFolderIds.value]
   pickerVisible.value = false
 }
 
 async function submitPost() {
+  if (submitting.value) return
   if (!form.title.trim()) {
     ElMessage.warning('请填写标题')
     return
@@ -606,8 +757,14 @@ async function submitPost() {
     ElMessage.warning('请补充问题描述')
     return
   }
-  if (createMode.value === 'resource' && !form.content.trim() && form.fileIds.length === 0) {
+  if (createMode.value === 'resource' && !form.content.trim()
+    && form.fileIds.length === 0 && form.folderIds.length === 0) {
     ElMessage.warning('请填写资料说明或添加至少一个附件')
+    return
+  }
+  const origin = supplementOrigin.value
+  if (origin && form.fileIds.length === 0 && form.folderIds.length === 0) {
+    ElMessage.warning('请为补充资料添加文件或文件夹')
     return
   }
 
@@ -618,15 +775,19 @@ async function submitPost() {
       content: form.content.trim(),
       category: createMode.value === 'help' ? '求助' : form.category,
       courseCode: form.courseCode.trim() || null,
-      postType: createMode.value === 'help' ? 1 : 0,
-      fileIds: form.fileIds
+      postType: origin ? 3 : (createMode.value === 'help' ? 1 : 0),
+      ...(origin ? { quotePostId: origin.id } : {}),
+      fileIds: form.fileIds,
+      folderIds: form.folderIds
     })
     localStorage.removeItem(draftKey())
     hasCurrentDraft.value = false
     createVisible.value = false
-    ElMessage.success(createMode.value === 'help' ? '求助已发布' : '资料已发布')
+    ElMessage.success(origin ? '补充资料已发布' : (createMode.value === 'help' ? '求助已发布' : '资料已发布'))
     if (response.data) {
-      router.push({ name: 'ForumDetail', params: { id: response.data } })
+      const destination = { name: 'ForumDetail', params: { id: response.data } }
+      if (origin) await router.replace(destination)
+      else await router.push(destination)
     } else {
       reload()
     }
@@ -641,8 +802,29 @@ watch(form, () => {
   draftTimer = window.setTimeout(saveDraft, 350)
 }, { deep: true })
 
+watch(() => route.name === 'Forum' ? route.query.supplementTo : null, async (id, previousId, onCleanup) => {
+  if (!/^[1-9]\d*$/.test(String(id || ''))) return
+  let active = true
+  onCleanup(() => { active = false })
+  try {
+    const { data } = await getPostDetail(id)
+    if (!active) return
+    if (!data || data.postType === 3) {
+      ElMessage.warning('请从原帖发起补充')
+      await router.replace({ name: 'Forum' })
+      return
+    }
+    supplementOrigin.value = data
+    openCreate('supplement')
+  } catch {
+    if (active) await router.replace({ name: 'Forum' })
+  }
+}, { immediate: true })
 onMounted(loadFeed)
-onBeforeUnmount(() => window.clearTimeout(draftTimer))
+onBeforeUnmount(() => {
+  if (supplementOrigin.value && createVisible.value && !submitting.value) saveDraft()
+  window.clearTimeout(draftTimer)
+})
 
 defineExpose({ openCreate })
 </script>
@@ -1042,6 +1224,7 @@ defineExpose({ openCreate })
 }
 
 .chip-ext { padding: 3px 5px; border-radius: 5px; background: var(--forum-violet-soft); color: var(--forum-violet); font-size: 9px; font-weight: 700; }
+.chip-ext.folder { display: flex; align-items: center; justify-content: center; font-size: 14px; }
 .chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attach-chip button { display: flex; padding: 0; border: 0; background: transparent; color: var(--text-secondary); }
 
@@ -1053,6 +1236,9 @@ defineExpose({ openCreate })
 .footer-actions { display: flex; flex-shrink: 0; gap: 8px; }
 
 .picker-search { margin-bottom: 8px; }
+.picker-breadcrumb { display: flex; min-height: 30px; align-items: center; flex-wrap: wrap; gap: 2px; margin-bottom: 6px; }
+.picker-breadcrumb button { display: inline-flex; align-items: center; gap: 3px; padding: 4px 5px; border: 0; background: transparent; color: var(--forum-violet); font-size: 11px; cursor: pointer; }
+.picker-breadcrumb button.current { color: var(--text-primary); font-weight: 600; cursor: default; }
 .picker-hint { margin-bottom: 10px; color: var(--text-secondary); font-size: 11px; }
 .picker-list { max-height: 360px; overflow-y: auto; }
 .picker-item {
@@ -1070,7 +1256,11 @@ defineExpose({ openCreate })
 
 .picker-item:hover, .picker-item.picked { border-color: color-mix(in srgb, var(--forum-violet) 45%, var(--border-color)); background: var(--forum-violet-soft); }
 .picker-ext { padding: 4px 6px; border-radius: 5px; background: var(--surface-muted); color: var(--text-secondary); font-size: 9px; font-weight: 700; text-align: center; }
-.picker-name { min-width: 0; overflow: hidden; color: var(--text-primary, #172033); font-size: 12px; font-weight: 500; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.picker-ext.folder { display: flex; min-height: 25px; align-items: center; justify-content: center; background: rgba(245, 176, 65, 0.14); color: #c78316; font-size: 15px; }
+.picker-name { min-width: 0; overflow: hidden; padding: 0; border: 0; background: transparent; color: var(--text-primary, #172033); font-size: 12px; font-weight: 500; line-height: 1.4; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.picker-name.browsable:hover { color: var(--forum-violet); text-decoration: underline; }
+.picker-open { display: flex; width: 26px; height: 26px; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.picker-open:hover { background: var(--surface-muted); color: var(--forum-violet); }
 .picker-size, .picked-count { color: var(--text-secondary); font-size: 11px; }
 
 @media (max-width: 1120px) {
@@ -1109,5 +1299,86 @@ defineExpose({ openCreate })
   .footer-actions .el-button { flex: 1; }
   .picker-item { grid-template-columns: auto 38px minmax(0, 1fr); }
   .picker-size { display: none; }
+}
+</style>
+
+<style>
+.picker-dialog-overlay {
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: none;
+}
+
+.picker-dialog.el-dialog {
+  display: flex;
+  max-height: min(720px, calc(100vh - 48px));
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface-solid, #fff);
+  color: var(--text-primary, #172033);
+}
+
+.picker-dialog .el-dialog__header,
+.picker-dialog .el-dialog__footer {
+  flex-shrink: 0;
+  background: var(--surface-solid, #fff);
+}
+
+.picker-dialog .el-dialog__body {
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-solid, #fff);
+}
+
+.picker-dialog .picker-list {
+  max-height: none;
+  min-height: 120px;
+  overflow-y: auto;
+}
+
+.picker-dialog .el-dialog__footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-top: 1px solid var(--border-color, #e5e7eb);
+}
+
+.picker-dialog .picked-count {
+  min-width: 0;
+  margin-right: auto;
+}
+
+@media (max-width: 600px) {
+  .picker-dialog.el-dialog {
+    width: calc(100vw - 32px) !important;
+    max-height: calc(100dvh - 32px);
+    margin: 16px auto !important;
+  }
+
+  .picker-dialog .el-dialog__header {
+    padding: 16px 16px 12px;
+  }
+
+  .picker-dialog .el-dialog__body {
+    padding: 10px 16px 12px;
+  }
+
+  .picker-dialog .el-dialog__footer {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 12px 16px 16px;
+  }
+
+  .picker-dialog .picked-count {
+    grid-column: 1 / -1;
+    margin-right: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .picker-dialog .el-dialog__footer .el-button {
+    width: 100%;
+    margin-left: 0;
+  }
 }
 </style>
