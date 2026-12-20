@@ -47,6 +47,11 @@ const routes = [
         component: () => import('@/views/forum/index.vue')
       },
       {
+        path: 'forum/library',
+        name: 'ResourceLibrary',
+        component: () => import('@/views/forum/library.vue')
+      },
+      {
         path: 'forum/:id',
         name: 'ForumDetail',
         component: () => import('@/views/forum/detail.vue')

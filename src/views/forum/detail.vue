@@ -1,9 +1,9 @@
 <template>
   <div class="forum-detail" v-loading="loading">
     <nav class="detail-nav" aria-label="社区导航">
-      <button @click="$router.push({ name: 'Forum' })">
+      <button @click="goBack">
         <el-icon><ArrowLeft /></el-icon>
-        返回资料社区
+        返回上一级页面
       </button>
       <span v-if="post">{{ post.category }} / 帖子详情</span>
     </nav>
@@ -189,6 +189,12 @@ import { formatBytes } from '@/utils/format'
 
 const route = useRoute()
 const router = useRouter()
+
+function goBack() {
+  const previous = router.options.history.state.back
+  if (typeof previous === 'string' && previous.startsWith('/app/')) router.back()
+  else router.replace({ name: 'Forum' })
+}
 
 const postId = Number(route.params.id)
 const loading = ref(false)
